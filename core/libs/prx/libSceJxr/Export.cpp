@@ -110,6 +110,16 @@ bool CopyGuestOutput(void* destination, const void* source, std::size_t size) {
     return copied;
 }
 
+bool ClearGuestPointer(void** destination) {
+    const int savedErrno = errno;
+    void* empty = nullptr;
+    GuestArena::HostWrite access(destination, sizeof(empty));
+    const bool cleared = access.Open() && GuestWritable_nid_no_patch(destination, sizeof(empty)) &&
+        GuestCopyOut_nid_no_patch(destination, &empty, sizeof(empty));
+    errno = savedErrno;
+    return cleared;
+}
+
 template<typename T>
 std::int64_t AllocateGuestObject(void** out, const T& initial) {
     if (!out) APS5_INVALID_ARG_EX;
@@ -159,8 +169,7 @@ std::int64_t APS5_VABI PKFree_nid_postfix(void** memory) {
     if (!memory) return WmpErrSuccess;
     void* allocated = nullptr;
     if (!CopyGuestInput(&allocated, memory, sizeof(allocated))) APS5_INVALID_ARG_EX;
-    void* empty = nullptr;
-    if (!CopyGuestOutput(memory, &empty, sizeof(empty))) APS5_INVALID_ARG_EX;
+    if (!ClearGuestPointer(memory)) APS5_INVALID_ARG_EX;
     if (allocated) free_nid_postfix(allocated);
     return WmpErrSuccess;
 }

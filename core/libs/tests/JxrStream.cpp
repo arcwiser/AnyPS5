@@ -449,10 +449,11 @@ void Allocation() {
     RequireInvalidArgument([] { WMPFree_nid_postfix(nullptr); }, "free accepted a null pointer");
     RequireInvalidArgument([] { WMPFree_nid_postfix(reinterpret_cast<void**>(0x10)); }, "free accepted an unmapped pointer");
     constexpr std::size_t slotSize = 0x4000;
+    constexpr std::size_t slotMappingSize = 2 * slotSize;
     std::int64_t slotPhys = 0;
-    Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, slotSize, 0, 0, &slotPhys) == 0, "allocate direct memory for slot");
+    Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, slotMappingSize, 0, 0, &slotPhys) == 0, "allocate direct memory for slot");
     void* slotMap = nullptr;
-    Require(sceKernelMapDirectMemory(&slotMap, slotSize, 3, 0, slotPhys, 0) == 0 && slotMap != nullptr, "map direct memory for slot");
+    Require(sceKernelMapDirectMemory(&slotMap, slotMappingSize, 3, 0, slotPhys, 0) == 0 && slotMap != nullptr, "map direct memory for slot");
     void* allocBuf = nullptr;
     Require(WMPAlloc_nid_postfix(&allocBuf, 32) == 0 && allocBuf != nullptr, "allocate buffer for slot test");
     auto** slotPtr = static_cast<void**>(slotMap);
@@ -470,8 +471,23 @@ void Allocation() {
     Require(errno == 71 && slotPtr[0] == allocBuf, "PKFree changed errno or a read-only slot");
     Require(sceKernelMprotect(slotMap, slotSize, 3) == 0, "restore PKFree slot writability");
     Require(PKFree_nid_postfix(slotPtr) == 0 && slotPtr[0] == nullptr, "PKFree succeeds after restoring writability");
-    Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(slotMap), slotSize) == 0, "unmap direct memory for slot");
-    Require(sceKernelReleaseDirectMemory(slotPhys, slotSize) == 0, "release direct memory for slot");
+    Require(WMPAlloc_nid_postfix(&allocBuf, 32) == 0 && allocBuf != nullptr, "allocate buffer for split PKFree slot test");
+    auto* splitSlotBytes = static_cast<std::uint8_t*>(slotMap) + slotSize - sizeof(void*) / 2;
+    std::memcpy(splitSlotBytes, &allocBuf, sizeof(allocBuf));
+    auto* secondSlotPage = static_cast<std::uint8_t*>(slotMap) + slotSize;
+    Require(sceKernelMprotect(secondSlotPage, slotSize, 1) == 0, "protect the split PKFree slot tail read-only");
+    errno = 72;
+    RequireInvalidArgument([splitSlotBytes] { PKFree_nid_postfix(reinterpret_cast<void**>(splitSlotBytes)); },
+                           "PKFree accepted a partly writable slot");
+    void* kept = nullptr;
+    std::memcpy(&kept, splitSlotBytes, sizeof(kept));
+    Require(errno == 72 && kept == allocBuf, "PKFree changed errno or partly cleared a split slot");
+    Require(sceKernelMprotect(secondSlotPage, slotSize, 3) == 0, "restore split PKFree slot writability");
+    Require(PKFree_nid_postfix(reinterpret_cast<void**>(splitSlotBytes)) == 0, "PKFree failed after restoring the split slot");
+    std::memcpy(&kept, splitSlotBytes, sizeof(kept));
+    Require(kept == nullptr, "PKFree did not clear the restored split slot");
+    Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(slotMap), slotMappingSize) == 0, "unmap direct memory for slot");
+    Require(sceKernelReleaseDirectMemory(slotPhys, slotMappingSize) == 0, "release direct memory for slot");
 }
 
 void MemoryCreate() {
